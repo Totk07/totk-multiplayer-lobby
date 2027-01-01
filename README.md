@@ -4,6 +4,9 @@
 
 This project builds on valentderah's recomp: the recompiler, runtime, renderer and installer are his work ([docs/architecture.md](docs/architecture.md)). The build follows his releases. Each time TotK Recomp releases a new version, it is merged here and a matching multiplayer build follows. [UPSTREAM](UPSTREAM) names the TotK Recomp release this tree is on.
 
+> [!NOTE]
+> This repository is a modified version of [daurosk's TotK Recomp Multiplayer](https://github.com/daurosk/totk-recomp-multiplayer), changed in January 2027: it adds a **public lobby**, a list of open rooms in the game's Online tab that anyone can join without a code ([docs/lobby.md](docs/lobby.md)). Problems with the lobby belong in this repository's issues. The public lobby needs someone to run `totk-lobby`; no address is built in yet.
+
 Join us on Discord: [dauro's co-op](https://discord.gg/GwtRKAqng5).
 
 > [!IMPORTANT]
