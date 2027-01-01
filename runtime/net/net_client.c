@@ -53,6 +53,7 @@ typedef int nsock;
 #include "host.h"
 #include "net/net_client.h"
 #include "net/net_fake.h"
+#include "ol_lobby.h"
 #include "ow_wire.h"
 #include "platform/platform.h"
 
@@ -64,6 +65,8 @@ typedef int nsock;
 #define NC_POS_US 1000000ull            // position about once a second (section 7)
 #define NC_JUMP_M 30.0f                 // a move this far between two reports is a teleport: report it at once
 #define NC_RETRY_MS 1000                // between reconnect attempts
+#define NC_LOBBY_MS 9000                // the lobby's answer to a join: it gives the room 6 s
+#define NC_OWN_ROOM_US 15000000ull      // a room server this game started is up within this
 #define NC_OUT_MAX (256u << 10)         // bytes queued for a server that does not read; more ends the connection
 #define NC_CMDS 64
 #define NC_EVENTS 64
@@ -258,6 +261,7 @@ static struct {
     char port[8];
     uint8_t pin[32];
     int have_pin;
+    int via_lobby;                  // the address names a room of the public list: host and port are the lobby's
     uint64_t account;
     uint32_t hold_ms, options;
     int admitted, resumed_once;
@@ -444,6 +448,14 @@ static void hex_of(char *out, const uint8_t *b, size_t n) {
     for (size_t i = 0; i < n; i++) snprintf(out + 2 * i, 3, "%02x", b[i]);
 }
 
+// The other end as messages name it: a room of the public list has no address the player would know.
+static const char *server_name(void) {
+    static char t[sizeof C.addr_key + 16];   // used by the network thread only
+    if (C.via_lobby) return "The room";
+    snprintf(t, sizeof t, "The server at %s", C.addr_key);
+    return t;
+}
+
 // The key recorded for C.addr_key in servers.txt (lines "<host:port> <64 hex>").
 static void pin_load(void) {
     char path[700], line[300];
@@ -478,8 +490,7 @@ static void pin_save(const uint8_t key[32]) {
     rt_log("net: remembered the key of the server at %s", C.addr_key);
 }
 
-// "host", "host:port", "[v6]:port" or "v6" into C.host, C.port and the key servers.txt files it under.
-static int address_parse(const char *a) {
+int net_address_split(const char *a, int default_port, char *host, size_t hostn, char *port, size_t portn) {
     while (*a == ' ') a++;
     const char *colon = strrchr(a, ':');
     size_t hl;
@@ -496,13 +507,24 @@ static int address_parse(const char *a) {
         hl = colon ? (size_t)(colon - a) : strlen(a);
     }
     while (hl && a[hl - 1] == ' ') hl--;
-    if (!hl || hl >= sizeof C.host) return 0;
-    memcpy(C.host, a, hl);
-    C.host[hl] = 0;
-    long port = colon ? strtol(colon + 1, NULL, 10) : NC_PORT;
-    if (port <= 0 || port > 65535) return 0;
-    snprintf(C.port, sizeof C.port, "%ld", port);
-    snprintf(C.addr_key, sizeof C.addr_key, "%s:%ld", C.host, port);
+    if (!hl || hl >= hostn) return 0;
+    memcpy(host, a, hl);
+    host[hl] = 0;
+    long number = colon ? strtol(colon + 1, NULL, 10) : default_port;
+    if (number <= 0 || number > 65535) return 0;
+    snprintf(port, portn, "%ld", number);
+    return 1;
+}
+
+// The configured address into C.host, C.port and the key servers.txt files it under. A room of the public list brings
+// its own key: the game then accepts that room and no other, and servers.txt is left alone.
+static int address_parse(const char *a) {
+    char lobby[128];
+    C.via_lobby = ol_address_read(a, C.pin, lobby, sizeof lobby);
+    if (!net_address_split(C.via_lobby ? lobby : a, C.via_lobby ? OL_PORT : NC_PORT, C.host, sizeof C.host, C.port,
+                           sizeof C.port))
+        return 0;
+    snprintf(C.addr_key, sizeof C.addr_key, "%s:%s", C.host, C.port);
     for (char *p = C.addr_key; *p; p++) *p = (char)tolower((unsigned char)*p);
     return 1;
 }
@@ -689,7 +711,8 @@ static int on_frame(const ow_frame *f, unsigned gen) {
         ow_hs_wipe(&C.hs);
         wipe(claim, sizeof claim);
         if (e == OW_E_PIN) {
-            snprintf(C.why, sizeof C.why, "The server at %s has another key than on your last visit, so it may not be the same "
+            if (C.via_lobby) snprintf(C.why, sizeof C.why, "The lobby led to another room than the one you picked. Refresh the list and try again.");
+            else snprintf(C.why, sizeof C.why, "The server at %s has another key than on your last visit, so it may not be the same "
                      "server. If its host made a new key, remove its line from %s/servers.txt.", C.addr_key, C.dir);
             return END_FINAL;
         }
@@ -708,7 +731,7 @@ static int on_frame(const ow_frame *f, unsigned gen) {
     case OW_T_admit:
         if (C.phase != P_PROOF) break;
         ow_link_set_features(&C.link, M.admit.features);
-        if (!C.have_pin) pin_save(C.pin);
+        if (!C.have_pin && !C.cfg.own_room) pin_save(C.pin);
         if (C.admitted && C.account != M.admit.account) room_clear();
         C.account = M.admit.account;
         C.hold_ms = M.admit.rules.hold_ms;
@@ -899,7 +922,7 @@ static int tcp_connect(unsigned gen) {
         }
     }
     freeaddrinfo(res);
-    if (r == END_LOST) snprintf(C.why, sizeof C.why, "Could not reach the server at %s.", C.addr_key);
+    if (r == END_LOST) snprintf(C.why, sizeof C.why, "Could not reach the %s at %s.", C.via_lobby ? "lobby" : "server", C.addr_key);
     return r;
 }
 
@@ -925,10 +948,43 @@ static void goodbye(void) {
     }
 }
 
+// Asks the lobby for the way into the room C.pin names. After END_NONE the socket is the room's.
+static int lobby_join(unsigned gen) {
+    uint8_t b[OL_OPENING + OL_FRAME_MAX];
+    size_t n = ol_opening(b, OL_ROLE_JOIN), have = 0;
+    n += ol_frame(b + n, OL_T_JOIN, C.pin, 32);
+    if (send(C.s, (const char *)b, (int)n, MSG_NOSIGNAL) != (int)n) {
+        snprintf(C.why, sizeof C.why, "Lost the connection to the lobby.");
+        return END_LOST;
+    }
+    uint64_t end = now_us() + NC_LOBBY_MS * 1000ull;
+    while (now_us() < end) {
+        if (stopped(gen)) return END_STOP;
+        if (!sock_wait(C.s, 0, 100)) continue;
+        // no byte past the answer's frame is taken: what follows belongs to the room
+        size_t want = have < OL_HEADER ? OL_HEADER : OL_HEADER + ((size_t)b[0] | (size_t)b[1] << 8);
+        if (want > OL_FRAME_MAX) break;
+        int k = (int)recv(C.s, (char *)b + have, (int)(want - have), 0);
+        if (k < 0 && sock_would_block()) continue;
+        if (k <= 0) break;
+        have += (size_t)k;
+        int type;
+        const uint8_t *p;
+        size_t len;
+        if (ol_frame_read(b, have, &type, &p, &len) <= 0) continue;
+        if (type == OL_T_READY) return END_NONE;
+        snprintf(C.why, sizeof C.why, "%s", type == OL_T_NO && len ? ol_no_text(p[0]) : "The lobby did not understand the request.");
+        return C.admitted ? END_LOST : END_FINAL;   // within the hold the room may come back to the list
+    }
+    snprintf(C.why, sizeof C.why, "The lobby did not answer.");
+    return END_LOST;
+}
+
 static int attempt(unsigned gen) {
     C.why[0] = 0;
     C.phase = P_NONE;
     int r = tcp_connect(gen);
+    if (r == END_NONE && C.via_lobby) r = lobby_join(gen);
     if (r != END_NONE) return r;
     ow_link_init(&C.link, OW_ROLE_CLIENT);
     ow_reader_init(&C.rd);
@@ -991,7 +1047,7 @@ static int attempt(unsigned gen) {
             if (k < 0 && sock_would_block()) break;
             if (k <= 0) {
                 if (!C.admitted)
-                    snprintf(C.why, sizeof C.why, "The server at %s closed the connection during sign-in.", C.addr_key);
+                    snprintf(C.why, sizeof C.why, "%s closed the connection during sign-in.", server_name());
                 else
                     snprintf(C.why, sizeof C.why, "Lost the connection to the server.");
                 return END_LOST;
@@ -1013,7 +1069,7 @@ static int attempt(unsigned gen) {
         }
         now = now_us();
         if (C.phase != P_LIVE && now > C.deadline) {
-            snprintf(C.why, sizeof C.why, "The server at %s did not finish signing in.", C.addr_key);
+            snprintf(C.why, sizeof C.why, "%s did not finish signing in.", server_name());
             return C.admitted ? END_LOST : END_FINAL;
         }
         if (C.phase == P_LIVE && now - C.last_rx > NC_SILENCE_US) {
@@ -1048,15 +1104,22 @@ static void session(unsigned gen) {
         pub_state(NET_OFFLINE, why);
         return;
     }
-    pin_load();
-    rt_log("net: connecting to %s", C.addr_key);
-    uint64_t lost_at = 0;
+    C.have_pin = C.via_lobby;
+    if (!C.via_lobby && !C.cfg.own_room) pin_load();
+    rt_log("net: connecting to %s%s", C.via_lobby ? "a public room through the lobby " : "", C.addr_key);
+    uint64_t lost_at = 0, began = now_us();
     for (;;) {
         int r = attempt(gen);
         int was_live = C.phase == P_LIVE;
         conn_close();
         ow_identity_wipe(&C.id);
         if (r == END_STOP) break;
+        int starting = C.cfg.own_room && r == END_LOST && !C.admitted && now_us() - began < NC_OWN_ROOM_US;
+        if (starting) {   // the room server this game started is not listening yet
+            for (int i = 0; i < 5 && !stopped(gen); i++) plat_sleep_ms(50);
+            if (stopped(gen) || !identity_load(why, sizeof why)) break;
+            continue;
+        }
         if (r == END_FINAL || !C.admitted || !C.hold_ms) {
             room_clear();
             pub_state(NET_OFFLINE, C.why);
@@ -1126,10 +1189,12 @@ static void net_main(void *arg) {
 
 // ---- the header's functions (present thread)
 
+static int g_used;   // connected at least once: the UI stays, so it can say why a public game ended
+
 int net_enabled(void) {
     if (fake()) return 1;
     const char *a = cfg_get("TOTK_NET_ADDRESS");
-    return (a && *a) || G.state != NET_OFFLINE;
+    return (a && *a) || g_used || G.state != NET_OFFLINE;
 }
 
 int net_connect(const NetConfig *cfg) {
@@ -1159,6 +1224,7 @@ int net_connect(const NetConfig *cfg) {
     S.started = 1;
     plat_mutex_unlock(&S.mx);
     G.state = NET_CONNECTING;
+    g_used = 1;
     if (start && !plat_thread_spawn(net_main, NULL, "net", 0)) {
         plat_mutex_lock(&S.mx);
         S.started = 0;

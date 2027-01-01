@@ -159,6 +159,7 @@ void sv_config_defaults(sv_config *c) {
     c->frame_burst = 200;
     c->frames_per_second = 60.0;
     c->log_chat = 1;
+    c->listed = 0;
 }
 
 static const char DEFAULT_CONFIG[] =
@@ -208,7 +209,13 @@ static const char DEFAULT_CONFIG[] =
     "frames_per_second = 60.0\n"
     "\n"
     "# Write chat lines to server.log.\n"
-    "log_chat = true\n";
+    "log_chat = true\n"
+    "\n"
+    "# public = true puts the room on the lobby's public list: players pick it in the game's Online tab and join\n"
+    "# without a code or an address, through the lobby, so no port has to be opened. With a password set above, new\n"
+    "# players must still type it. lobby is the lobby's host:port; empty is the one built in (docs/lobby.md).\n"
+    "public = false\n"
+    "lobby = \"\"\n";
 
 static int parse_value(char *v, char *out, size_t n, int *quoted) {
     *quoted = 0;
@@ -303,6 +310,8 @@ static int config_set(sv_config *c, const char *k, const char *v) {
     if (!strcmp(k, "frame_burst")) return as_int(v, 20, 100000, &c->frame_burst);
     if (!strcmp(k, "frames_per_second")) return as_double(v, 10, 100000, &c->frames_per_second);
     if (!strcmp(k, "log_chat")) return as_bool(v, &c->log_chat);
+    if (!strcmp(k, "public")) return as_bool(v, &c->listed);
+    if (!strcmp(k, "lobby")) return as_text(v, c->lobby, sizeof c->lobby - 1);
     return -2;
 }
 

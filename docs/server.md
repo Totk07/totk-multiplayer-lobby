@@ -53,6 +53,9 @@ build/server/totk-server --data server-data
 | `--data DIR` | The data folder (default `server-data` in the current folder). Made on the first start. |
 | `--port N` | Listen on port N instead of the one in the settings. |
 | `--bind ADDR` | Listen on ADDR instead of the one in the settings. |
+| `--public` | Put the room on the public list ("The public list"). |
+| `--lobby HOST:PORT`, `--name NAME`, `--max-players N` | Used instead of those in the settings. |
+| `--with-host` | End a minute after the host left. The game's own "Host a public game" uses it. |
 
 On the first start the server writes `server.toml` with the default settings, makes its key and starts. Stop it,
 edit `server.toml` if you like, and start it again. The console prints the address, the port and the server's key:
@@ -87,6 +90,17 @@ The server uses **one TCP port, 27120** unless you change `port`. Nothing else: 
 - **Hosted machines** (a VPS): open TCP 27120 in the provider's firewall as well.
 
 To check it from another machine, run the bot there (see "Checking a server") or `nc -vz your.address 27120`.
+
+## The public list
+
+With `public = true` the room shows under "Public games" in the Online tab of everyone who uses the same lobby, and
+anyone can join it at a press: no code, no address. The server connects out to the lobby and the players come in
+through it, so **no port has to be opened**, and neither side sees the other's address. `lobby` names the lobby;
+empty is the one built into the program. `public on` and `public off` in the console do the same until the next
+restart. A `password` or `open = false` still holds: the room is then listed with a lock.
+
+Players from the list never become the host by joining first. Join once yourself by the room's address, or set `host`.
+[lobby.md](lobby.md) describes the lobby, and how to run one.
 
 ## Who may join
 
@@ -142,6 +156,7 @@ full 64-character key.
 | `teleport on`, `teleport off` | allow or forbid teleport requests; every game is told at once |
 | `positions all`, `positions team` | who sees whose position on the map; the host always sees everyone |
 | `motd <text>` | the welcome message, until the next restart (put it in `server.toml` to keep it) |
+| `public on [lobby]`, `public off` | put the room on the public list, or take it off, until the next restart |
 | `reload` | re-read `bans.txt`, `mutes.txt` and `moderators.txt` after editing them |
 | `stop` | say goodbye to everyone and exit |
 
@@ -190,6 +205,8 @@ the server rewrites the lists when they change. To move a server, copy the whole
 | `action_burst`, `action_per_second` | `10`, `2.0` | the same for team, teleport, marker and host requests |
 | `frame_burst`, `frames_per_second` | `200`, `60.0` | messages of any kind; a game over this is disconnected |
 | `log_chat` | `true` | write chat lines to `server.log` |
+| `public` | `false` | put the room on the lobby's public list ("The public list") |
+| `lobby` | `""` | the lobby as `host:port`; empty: the one built in |
 
 Friends behind one router share an address: raise `max_per_ip` and `max_pending_per_ip` to the number of them.
 

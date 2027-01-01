@@ -9,6 +9,7 @@ bodies.
 |---|---|
 | `runtime/net/net_client.h` | The whole contract with the network side: players, teams, chat, teleport requests, host actions, events. |
 | `runtime/net/net_client.c` | The client: the header over the wire (`online/proto/`, [online-wire.md](online-wire.md)) on a network thread of its own. With no server address set nothing is online and the UI stays hidden. |
+| `runtime/net/net_lobby.c` | The public games: the lobby's list, the room "Play now" picks, hosting a room ([lobby.md](lobby.md)). |
 | `runtime/net/net_stub.c` | The offline fake behind `TOTK_NET_FAKE=1` (`runtime/net/net_fake.h`): `net_client.c` hands every call to it. |
 | `runtime/ui/online_ui.cpp` | Hotkeys, events, toasts, confirmation dialog, chat box, player list. |
 | `runtime/ui/online_wheel.cpp` | The wheel menu and its add-on slices. |
@@ -48,7 +49,9 @@ with HOST and MOD badges.
 requests and team invites wait 30 s for an answer: Y accepts, N refuses (rebindable), or click the buttons while the
 cursor is free. An unanswered request counts as a refusal. With the wheel open, X (pad) accepts and Y refuses.
 
-**Online tab** (F1 menu). Name, server address, connect on start, the keys of the chat, the wheel, the list and the
+**Online tab** (F1 menu). Public games first: Play now, Host a public game, and the lobby's list of rooms with players,
+places and a Join button each ([lobby.md](lobby.md)); the list refreshes itself every 10 s while the tab is open. With
+`TOTK_NET_FAKE=1` it shows invented rooms. Then name, server address, connect on start, the keys of the chat, the wheel, the list and the
 answers (click a button, press the new key; Delete clears, Esc cancels), the wheel's controller buttons (click, hold the
 buttons together, let go), the wheel's size and the chat's fade time and line count. Everything is written to
 `totk.ini`, section `[online]`.
@@ -121,7 +124,7 @@ velocity together. `kSlots` stays as the list of copies written, each only when 
 
 Section `[online]` of `totk.ini` ([totk.ini.example](../totk.ini.example)): `net_name`, `net_address`,
 `net_autoconnect`, `net_key_chat`, `net_key_wheel`, `net_key_list`, `net_key_accept`, `net_key_refuse`, `net_pad_wheel`, `net_wheel_hold_ms`,
-`net_wheel_scale`, `net_chat_fade`, `net_chat_lines`, `net_fake`, `net_fake_role`.
+`net_wheel_scale`, `net_chat_fade`, `net_chat_lines`, `net_lobby`, `net_room_name`, `net_room_size`, `net_fake`, `net_fake_role`.
 
 ## Screenshots without input
 

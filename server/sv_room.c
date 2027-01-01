@@ -18,6 +18,7 @@
  */
 #include "sv.h"
 #include "sv_actors.h"
+#include "sv_lobby.h"
 
 #include <ctype.h>
 #include <stdarg.h>
@@ -64,6 +65,7 @@ typedef struct conn {
     uint64_t opened, last_frame, close_at, next_ping, ping_sent;
     uint32_t ping_seq;
     int player;            /* index into P, -1 before admit */
+    int relayed;           /* came through the public lobby */
     bucket frames;
 } conn;
 
@@ -966,7 +968,9 @@ static void on_proof(conn *c, const ow_frame *f) {
     }
     sv_account *acc = sv_account_by_key(pr.identity);
     player *p = find_player_key(pr.identity);
-    int rank = g_store.has_host ? sv_rank_of(pr.identity) : OW_RANK_HOST;
+    /* The first account becomes the host, but never a stranger from the public list: that would hand them the room. */
+    int makes_host = !g_store.has_host && !c->relayed;
+    int rank = makes_host ? OW_RANK_HOST : sv_rank_of(pr.identity);
     if (!p) {
         int n = player_count();
         if (n >= OW_PLAYERS_MAX || (n >= G.cfg.max_players && rank != OW_RANK_HOST)) {
@@ -1028,7 +1032,7 @@ static void on_proof(conn *c, const ow_frame *f) {
         p->account = acc->id;
         p->area.state = OW_PLACE_TITLE;
     }
-    if (!g_store.has_host) {
+    if (makes_host) {
         sv_set_host(pr.identity);
         sv_log("%s is the first account and becomes the host (host.txt)", p->nick);
     }
@@ -1223,52 +1227,63 @@ static ip_entry *ip_of(const char *addr) {
     return old;
 }
 
+/* Makes s, connected from addr, a connection of the room, or closes it when that is over the limits. */
+static conn *conn_open(sv_sock s, const char *addr) {
+    ip_entry *ip = ip_of(addr);
+    double per_min = G.cfg.connects_per_minute;
+    double burst = per_min / 4 < 4 ? 4 : per_min / 4;
+    int total = 0, pending = 0, all_pending = 0, slot = -1;
+    for (int i = 0; i < SV_MAX_CONNS; i++) {
+        conn *c = G.c[i];
+        if (!c) {
+            if (slot < 0) slot = i;
+            continue;
+        }
+        int handshaking = c->state == C_GREET || c->state == C_PROOF;
+        all_pending += handshaking;
+        if (!strcmp(c->addr, addr)) {
+            total++;
+            pending += handshaking;
+        }
+    }
+    conn *c = NULL;
+    if (slot >= 0 && total < G.cfg.max_per_ip && pending < G.cfg.max_pending_per_ip &&
+        all_pending < SV_MAX_PENDING && take(&ip->connects, burst, per_min / 60.0, G.now)) {
+        c = calloc(1, sizeof *c);
+        if (c) c->out = malloc(SV_OUT_MAX);
+        if (c && !c->out) {
+            free(c);
+            c = NULL;
+        }
+    }
+    if (!c) {
+        sv_close(s);
+        G.refused++;
+        return NULL;
+    }
+    c->state = C_GREET;
+    c->s = s;
+    snprintf(c->addr, sizeof c->addr, "%s", addr);
+    ow_link_init(&c->link, OW_ROLE_SERVER);
+    ow_reader_init(&c->reader);
+    c->opened = c->last_frame = G.now;
+    c->player = -1;
+    G.c[slot] = c;
+    return c;
+}
+
 static void accept_new(void) {
     for (int round = 0; round < 32; round++) {
         char addr[64];
         sv_sock s = sv_accept(G.listener, addr, sizeof addr);
         if (s == SV_BAD_SOCK) return;
-        ip_entry *ip = ip_of(addr);
-        double per_min = G.cfg.connects_per_minute;
-        double burst = per_min / 4 < 4 ? 4 : per_min / 4;
-        int total = 0, pending = 0, all_pending = 0, slot = -1;
-        for (int i = 0; i < SV_MAX_CONNS; i++) {
-            conn *c = G.c[i];
-            if (!c) {
-                if (slot < 0) slot = i;
-                continue;
-            }
-            int handshaking = c->state == C_GREET || c->state == C_PROOF;
-            all_pending += handshaking;
-            if (!strcmp(c->addr, addr)) {
-                total++;
-                pending += handshaking;
-            }
-        }
-        conn *c = NULL;
-        if (slot >= 0 && total < G.cfg.max_per_ip && pending < G.cfg.max_pending_per_ip &&
-            all_pending < SV_MAX_PENDING && take(&ip->connects, burst, per_min / 60.0, G.now)) {
-            c = calloc(1, sizeof *c);
-            if (c) c->out = malloc(SV_OUT_MAX);
-            if (c && !c->out) {
-                free(c);
-                c = NULL;
-            }
-        }
-        if (!c) {
-            sv_close(s);
-            G.refused++;
-            continue;
-        }
-        c->state = C_GREET;
-        c->s = s;
-        snprintf(c->addr, sizeof c->addr, "%s", addr);
-        ow_link_init(&c->link, OW_ROLE_SERVER);
-        ow_reader_init(&c->reader);
-        c->opened = c->last_frame = G.now;
-        c->player = -1;
-        G.c[slot] = c;
+        conn_open(s, addr);
     }
+}
+
+void sv_room_adopt(sv_sock s, const char *addr) {
+    conn *c = conn_open(s, addr);
+    if (c) c->relayed = 1;
 }
 
 static void conn_free(int i) {
@@ -1449,6 +1464,19 @@ void sv_room_poll(int timeout_ms) {
     }
 }
 
+void sv_room_summary(const char **name, int *players, int *max, int *locked) {
+    *name = G.cfg.name;
+    *players = player_count();
+    *max = G.cfg.max_players;
+    *locked = !G.cfg.open || G.cfg.password[0];
+}
+
+int sv_room_has_host(void) {
+    for (int i = 0; i < OW_PLAYERS_MAX; i++)
+        if (G.p[i].used && G.p[i].rank == OW_RANK_HOST) return 1;
+    return 0;
+}
+
 void sv_room_stop(void) {
     G.now = sv_now_us();
     sva_shutdown();
@@ -1541,6 +1569,7 @@ static void console_help(void) {
            "  positions all|team           who sees whose position\n"
            "  motd <text>                  the welcome message\n"
            "  reload                       re-read bans.txt, mutes.txt and moderators.txt\n"
+           "  public on|off [lobby]        put the room on the public list, or take it off\n"
            "  stop                         say goodbye to everyone and exit\n");
 }
 
@@ -1586,6 +1615,9 @@ int sv_console(const char *line_in) {
                G.cfg.port, player_count(), G.cfg.max_players,
                !G.cfg.open ? "invite only" : G.cfg.password[0] ? "password" : "open", G.cfg.teleport ? "on" : "off",
                G.cfg.positions_team_only ? "team" : "all", hex);
+        char where[400];
+        sv_lobby_status(where, sizeof where);
+        printf("%s\n", where);
     } else if (!strcmp(cmd, "players")) {
         int any = 0;
         for (int i = 0; i < OW_PLAYERS_MAX; i++) {
@@ -1686,6 +1718,15 @@ int sv_console(const char *line_in) {
         } else {
             G.cfg.positions_team_only = !strcmp(w, "team");
             sv_log("console set positions to %s", w);
+        }
+    } else if (!strcmp(cmd, "public")) {
+        char *w = word(&s), *at = word(&s);
+        if (!w || (strcmp(w, "on") && strcmp(w, "off"))) {
+            char where[400];
+            sv_lobby_status(where, sizeof where);
+            printf("%s\n", where);
+        } else if (sv_lobby_set(!strcmp(w, "on"), at ? at : G.cfg.lobby)) {
+            printf("which lobby? say public on host:port, or set lobby in server.toml\n");
         }
     } else if (!strcmp(cmd, "motd")) {
         trimmed(G.cfg.motd, OW_NOTICE_MAX, rest(s));

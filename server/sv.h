@@ -51,6 +51,8 @@ typedef struct sv_config {
     int frame_burst;          /* frames of any kind at once; over this the client is cut off */
     double frames_per_second;
     int log_chat;             /* write chat lines to the log */
+    int listed;               /* `public`: the room is on the lobby's list (sv_lobby.c) */
+    char lobby[128];          /* the lobby's "host:port"; "" for the build's own (OL_DEFAULT_LOBBY) */
 } sv_config;
 
 void sv_config_defaults(sv_config *c);
@@ -136,6 +138,13 @@ int sv_room_start(const sv_config *c);
 void sv_room_poll(int timeout_ms);
 /* Says goodbye to everyone and closes every socket. */
 void sv_room_stop(void);
+/* Takes over a connected socket the lobby brought a player on. It counts as a connection from addr for the limits, and
+ * never makes its player the host of a room that has none. */
+void sv_room_adopt(sv_sock s, const char *addr);
+/* What the public list says about the room. locked: a new player needs a password or a claim code. */
+void sv_room_summary(const char **name, int *players, int *max, int *locked);
+/* Whether the host is in the room, or held there after a lost connection. */
+int sv_room_has_host(void);
 /* A console line from the person hosting (sv_room.c, "Console"). Returns 1 when the line asks the server to stop. */
 int sv_console(const char *line);
 

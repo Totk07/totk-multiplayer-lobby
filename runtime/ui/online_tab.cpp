@@ -1,4 +1,4 @@
-// The Online tab of the F1 menu: the player's name, the server address, the key bindings of the chat, the wheel, the
+// The Online tab of the F1 menu: the public games (join one at a press, or host one), the player's name, the server address, the key bindings of the chat, the wheel, the
 // player list and the answers to requests, the pad buttons of the wheel, and the wheel and chat options. Plain ImGui
 // widgets over cfg_get / cfg_set (TOTK_NET_*); the keys are saved to totk.ini a moment after the last change.
 #include <ctype.h>
@@ -67,23 +67,161 @@ static const struct { int bit; const char *name; } kPadNames[] = {
     {B_ZL, "zl"}, {B_ZR, "zr"}, {B_PLUS, "plus"}, {B_MINUS, "minus"}, {B_LEFT, "left"}, {B_UP, "up"}, {B_RIGHT, "right"},
     {B_DOWN, "down"}};
 
+// The public games: the lobby's list of rooms anyone can join without a code, and hosting one (net/net_lobby.c).
+static void public_games(float scale) {
+    static NetRoom rooms[NET_MAX_ROOMS];
+    static uint8_t picked[32];       // the locked room whose password row is open
+    static bool picking;
+    static char room_pw[64];
+    static char note[NET_TEXT_MAX];  // why the last press did nothing
+    static bool want_best;           // "Play now" was pressed before the list was there
+    int n = 0;
+    uint32_t age = 0;
+    const char *status = "";
+    NetRoomsState rs = net_rooms(rooms, NET_MAX_ROOMS, &n, &status, &age);
+    // The list refreshes itself while this tab is on the screen: at once, then every 10 s (30 s after a failure).
+    bool lobby = *net_lobby() != 0;
+    if (lobby && (rs == NET_ROOMS_NONE || age > (rs == NET_ROOMS_FAILED ? 30000u : 10000u))) net_rooms_refresh();
+    bool offline = net_state() == NET_OFFLINE;
+    const char *player = cfg_or("TOTK_NET_NAME", "Player");
+
+    ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1), "Public games");
+    ImGui::TextWrapped("Open to everyone, no code needed. Play now joins the liveliest room with a free place.");
+
+    ImGui::BeginDisabled(!offline || !lobby);
+    bool play = ImGui::Button("Play now");
+    ImGui::SameLine();
+    if (ImGui::Button("Host a public game")) {
+        want_best = false;
+        char def[NET_NAME_MAX + 16];
+        snprintf(def, sizeof def, "%s's room", player);
+        snprintf(note, sizeof note, "%s", net_host_public(player, cfg_or("TOTK_NET_ROOM_NAME", def),
+                                                          atoi(cfg_or("TOTK_NET_ROOM_SIZE", "8"))));
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!lobby || rs == NET_ROOMS_LOADING);
+    if (ImGui::Button("Refresh")) net_rooms_refresh();
+    ImGui::EndDisabled();
+    if (play) {
+        note[0] = 0;
+        want_best = true;
+        if (rs == NET_ROOMS_FAILED) net_rooms_refresh();
+    }
+    if (want_best && !offline) want_best = false;
+    if (want_best && rs == NET_ROOMS_READY) {
+        want_best = false;
+        int best = net_rooms_best(rooms, n);
+        if (best < 0) snprintf(note, sizeof note, "No open room has a free place right now: host one, others will find it.");
+        else if (!net_room_join(&rooms[best], player, "")) snprintf(note, sizeof note, "The connection could not be started.");
+    } else if (want_best && rs == NET_ROOMS_FAILED && !play) {
+        want_best = false;
+    }
+    if (note[0]) ImGui::TextColored(ImVec4(0.96f, 0.80f, 0.35f, 1), "%s", note);
+
+    if (!lobby) ImGui::TextDisabled("No lobby is set: enter its address below.");
+    else if (rs == NET_ROOMS_FAILED) ImGui::TextDisabled("%s", status);
+    else if (rs != NET_ROOMS_READY) ImGui::TextDisabled("Looking for rooms...");
+    else if (!n) ImGui::TextDisabled("No public room is open right now.");
+    bool scrolls = n > 8;   // a long list scrolls by itself, so what is below it stays near
+    if (rs != NET_ROOMS_FAILED && n > 0 &&
+        ImGui::BeginTable("##rooms", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
+                                            (scrolls ? ImGuiTableFlags_ScrollY : ImGuiTableFlags_None),
+                          ImVec2(0, scrolls ? ImGui::GetFrameHeightWithSpacing() * 8.0f : 0))) {
+        if (scrolls) ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("Room", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("Players", ImGuiTableColumnFlags_WidthFixed, 90.0f * scale);
+        ImGui::TableSetupColumn("Entry", ImGuiTableColumnFlags_WidthFixed, 120.0f * scale);
+        ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 90.0f * scale);
+        ImGui::TableHeadersRow();
+        for (int i = 0; i < n; i++) {
+            const NetRoom &r = rooms[i];
+            bool full = r.players >= r.max_players;
+            ImGui::PushID(i);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(r.name);
+            ImGui::TableNextColumn();
+            ImGui::Text("%d / %d", r.players, r.max_players);
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(!r.fits ? "other version" : full ? "full" : r.locked ? "password" : "open");
+            ImGui::TableNextColumn();
+            ImGui::BeginDisabled(!offline || !r.fits || full);
+            if (ImGui::SmallButton("Join")) {
+                want_best = false;
+                note[0] = 0;
+                if (r.locked) {
+                    memcpy(picked, r.key, sizeof picked);
+                    picking = true;
+                    room_pw[0] = 0;
+                } else if (!net_room_join(&r, player, "")) {
+                    snprintf(note, sizeof note, "The connection could not be started.");
+                }
+            }
+            ImGui::EndDisabled();
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    if (picking) {
+        int at = -1;
+        for (int i = 0; i < n; i++)
+            if (!memcmp(rooms[i].key, picked, sizeof picked)) at = i;
+        if (at < 0 || !offline) {
+            picking = false;
+        } else {
+            ImGui::AlignTextToFramePadding();
+            ImGui::Text("Password of %s", rooms[at].name);
+            ImGui::SameLine(ImGui::GetWindowWidth() * 0.34f);
+            ImGui::SetNextItemWidth(ImGui::GetWindowWidth() * 0.3f);
+            bool go = ImGui::InputText("##room_pw", room_pw, sizeof room_pw,
+                                       ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue);
+            if (ImGui::IsItemActive()) g_capture_typing = true;
+            ImGui::SameLine();
+            go |= ImGui::Button("Join##locked");
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel")) picking = false;
+            if (go) {
+                if (!net_room_join(&rooms[at], player, room_pw)) snprintf(note, sizeof note, "The connection could not be started.");
+                picking = false;
+                memset(room_pw, 0, sizeof room_pw);
+            }
+        }
+    }
+    text_row("Name of your room", "TOTK_NET_ROOM_NAME", "", "shown to everyone when you host", &g_capture_typing);
+    int size = atoi(cfg_or("TOTK_NET_ROOM_SIZE", "8"));
+    ImGui::SetNextItemWidth(ImGui::GetWindowWidth() * 0.42f);
+    if (ImGui::SliderInt("Places in your room", &size, 2, 32)) {
+        char v[16];
+        snprintf(v, sizeof v, "%d", size);
+        set("TOTK_NET_ROOM_SIZE", v);
+    }
+    text_row("Lobby", "TOTK_NET_LOBBY", "", *net_lobby() ? net_lobby() : "host:port", &g_capture_typing);
+    ImGui::Spacing();
+}
+
 void online_tab(float scale, float bottom) {
-    (void)scale;
     g_capture_typing = false;
     static int capturing = -1;      // which key row waits for a key; 100 the pad chord
     static uint64_t chord_seen;      // buttons seen held during a pad capture
     ImGui::BeginChild("##online_page", ImVec2(0, -bottom), ImGuiChildFlags_None, ImGuiWindowFlags_None);
 
+    public_games(scale);
+
     // ---- connection
     NetState st = net_state();
     ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1), "Connection");
     if (!net_enabled()) {
-        ImGui::TextWrapped("Enter a server address below to play online. Without one the game stays single-player.");
+        ImGui::TextWrapped("Join a public game above, or enter a server address below. Without either the game stays single-player.");
     } else {
         ImGui::Text("Status: %s", st == NET_ONLINE ? "online" : st == NET_CONNECTING ? "connecting..." : "offline");
         ImGui::SameLine();
         if (st == NET_OFFLINE) {
+            const char *ad = cfg_get("TOTK_NET_ADDRESS");
+            ImGui::BeginDisabled(!(ad && *ad) && strcmp(cfg_or("TOTK_NET_FAKE", "0"), "1"));
             if (ImGui::Button("Connect")) online_connect_now();
+            ImGui::EndDisabled();
         } else if (ImGui::Button("Disconnect")) {
             net_disconnect();
         }

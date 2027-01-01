@@ -2,9 +2,9 @@ name: Server
 
 on:
   push:
-    paths: ["server/**", "online/**", "tools/net_bot.c", "tools/build_server.py", "tests/net_server_check.py", "tests/actor_lab.py", "tests/actor_lab.c", "tests/actor_cases/**", "tests/actor_server_check.py", "runtime/net/**", "tests/net_client_check.py", "tests/net_client_main.c", ".github/workflows/server.yml"]
+    paths: ["server/**", "online/**", "lobby/**", "tools/net_bot.c", "tools/build_server.py", "tests/net_server_check.py", "tests/actor_lab.py", "tests/actor_lab.c", "tests/actor_cases/**", "tests/actor_server_check.py", "runtime/net/**", "tests/net_client_check.py", "tests/net_lobby_check.py", "tests/net_client_main.c", ".github/workflows/server.yml"]
   pull_request:
-    paths: ["server/**", "online/**", "tools/net_bot.c", "tools/build_server.py", "tests/net_server_check.py", "tests/actor_lab.py", "tests/actor_lab.c", "tests/actor_cases/**", "tests/actor_server_check.py", "runtime/net/**", "tests/net_client_check.py", "tests/net_client_main.c", ".github/workflows/server.yml"]
+    paths: ["server/**", "online/**", "lobby/**", "tools/net_bot.c", "tools/build_server.py", "tests/net_server_check.py", "tests/actor_lab.py", "tests/actor_lab.c", "tests/actor_cases/**", "tests/actor_server_check.py", "runtime/net/**", "tests/net_client_check.py", "tests/net_lobby_check.py", "tests/net_client_main.c", ".github/workflows/server.yml"]
 
 jobs:
   linux:
@@ -22,6 +22,8 @@ jobs:
       - run: CC=gcc python tools/build_server.py --out build/server-gcc
       # The game's online client (runtime/net/net_client.c) against the real server and bots, the runtime replaced by shims.
       - run: CC=clang python tests/net_client_check.py
+      # The public lobby between the game's client and real rooms: the list, joining, hosting, limits.
+      - run: CC=clang python tests/net_lobby_check.py
 
   windows:
     runs-on: windows-latest
@@ -41,3 +43,4 @@ jobs:
       - run: python tests/actor_lab.py
       - run: python tests/actor_server_check.py
       - run: python tests/net_client_check.py
+      - run: python tests/net_lobby_check.py

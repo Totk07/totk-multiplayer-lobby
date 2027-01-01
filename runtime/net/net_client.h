@@ -8,6 +8,7 @@
 // Ids: a player id is a small non-zero number the server hands out and stays valid until that player leaves. 0 means
 // "nobody" (no team, no target). Text is UTF-8 and always NUL-terminated.
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -89,8 +90,9 @@ typedef enum {
 
 typedef struct {
     char name[NET_NAME_MAX];        // the name the player goes by
-    char address[96];               // "host:port"
+    char address[200];              // "host:port", or a room of the public list: "<its key, 64 hex>@<lobby host:port>"
     char token[64];                 // optional join secret: the room's password or a one-time claim code
+    int own_room;                   // the room server this game just started (net_host_public): wait until it is up
 } NetConfig;
 
 // ---- connection
@@ -106,6 +108,28 @@ uint32_t net_self_id(void);              // 0 while not online
 const char *net_status_text(void);
 // Called once per presented frame, before the UI reads anything: pumps sockets, timers, the fake traffic.
 void net_tick(void);
+
+// ---- public games: the lobby's list (net_lobby.c, docs/lobby.md). No code, no address: pick a room and join.
+#define NET_MAX_ROOMS 256
+typedef struct {
+    uint8_t key[32];                // the room's identity
+    char name[NET_NAME_MAX + 8];    // typed by a stranger; clean UTF-8 without control characters
+    uint8_t players, max_players;
+    uint8_t locked;                 // a new player needs the password
+    uint8_t fits;                   // it speaks this game's protocol version: others can be shown, not joined
+} NetRoom;
+typedef enum { NET_ROOMS_NONE = 0, NET_ROOMS_LOADING, NET_ROOMS_READY, NET_ROOMS_FAILED } NetRoomsState;
+const char *net_lobby(void);                     // the lobby in use, "host:port"; "" when none is known
+void net_rooms_refresh(void);                    // fetches the list on a thread; nothing when a fetch already runs
+// The list as last fetched: joinable rooms first, the liveliest on top. status says why it failed; age_ms is the time
+// since the last fetch ended (0 while one runs). The old list stays during a refresh.
+NetRoomsState net_rooms(NetRoom *out, int max, int *count, const char **status, uint32_t *age_ms);
+int net_rooms_best(const NetRoom *r, int n);     // the room "Play now" joins: open, not full, most players; -1 none
+int net_room_join(const NetRoom *r, const char *player, const char *password);   // 1 when the attempt started
+// Starts a room on the public list and joins it as its host. "" when that started, else why not.
+const char *net_host_public(const char *player, const char *room, int max_players);
+// "host", "host:port", "[v6]:port" or a bare v6 address in two parts; 0 when a is none of them.
+int net_address_split(const char *a, int default_port, char *host, size_t hostn, char *port, size_t portn);
 
 // ---- who is here
 int net_players(NetPlayer *out, int max);       // everyone including the local player; returns the count

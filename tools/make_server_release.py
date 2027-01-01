@@ -10,6 +10,7 @@ Builds the server (tools/build_server.py) and writes, for the system it runs on,
 The version is MP_VERSION. The archive holds one folder, TotKMP-Server-<version>-<system>/:
 
     totk-server(.exe)     the server
+    totk-lobby(.exe)      the public lobby, for who runs one (LOBBY.md, docs/lobby.md)
     start-server.bat|sh   starts it with the data folder next to it
     README.md             docs/server.md, with a quick start on top
     server-data/server.toml   the default settings, written by the server itself on its first start
@@ -63,7 +64,10 @@ The first start makes the key and the data in `server-data`, and prints the addr
 the server's key. Open that TCP port in your firewall and router for players outside your network ("Ports and
 firewall" below). Settings are in `server-data/server.toml`; stop the server before you edit it.
 
-Players enter `your-address:27120` in the Online tab of the game's settings menu (F1), or in the setup's "Server
+To let anyone join without an address, a code or an open port, set `public = true` in `server-data/server.toml`:
+the room then shows under "Public games" in everyone's Online tab ("The public list" below).
+
+Otherwise players enter `your-address:27120` in the Online tab of the game's settings menu (F1), or in the setup's "Server
 address" box. Source code and releases: https://github.com/daurosk/totk-recomp-multiplayer. Questions: the Discord
 at https://discord.gg/GwtRKAqng5.
 
@@ -118,11 +122,13 @@ def default_settings(exe, work):
 
 def assemble(out_dir):
     """The folder to pack, replaced under out_dir."""
-    exe = build_server.build(out_dir / 'build')[0]
+    exe, _, lobby = build_server.build(out_dir / 'build', lobby=True)
     folder = out_dir / f'TotKMP-Server-{mp_version()}-{SYSTEM}'
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True)
     shutil.copy2(exe, folder / ('totk-server' + EXE))
+    shutil.copy2(lobby, folder / ('totk-lobby' + EXE))
+    shutil.copy2(ROOT / 'docs' / 'lobby.md', folder / 'LOBBY.md')
     if WIN:
         (folder / 'start-server.bat').write_bytes(START_BAT.replace('\n', '\r\n').encode())
     else:
@@ -153,7 +159,7 @@ def members(folder):
     """(archive path, file, is executable) for every file, sorted, so two builds of one tree pack alike."""
     for p in sorted(folder.rglob('*')):
         if p.is_file():
-            yield (Path(folder.name) / p.relative_to(folder)).as_posix(), p, p.name in ('start-server.sh', 'totk-server')
+            yield (Path(folder.name) / p.relative_to(folder)).as_posix(), p, p.name in ('start-server.sh', 'totk-server', 'totk-lobby')
 
 
 def pack(folder, archive):

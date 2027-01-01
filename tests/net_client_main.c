@@ -1,4 +1,4 @@
-/* A headless game for the online client: runtime/net/net_client.c and net_stub.c, linked with this file instead of the
+/* A headless game for the online client: runtime/net/net_client.c, net_lobby.c and net_stub.c, linked with this file instead of the
  * runtime, driven by commands on standard input like tools/net_bot.c, printing what the UI would see as one JSON
  * object per line. tests/net_client_check.py builds it and runs it against the real server and the bots.
  *
@@ -15,6 +15,10 @@
  *   pos X Y Z                           net_set_local
  *   drop                                net_test_drop: the socket closes as if the network failed
  *   dump                                {"ev":"dump", state, self, status, players, teams}
+ *   rooms                               net_rooms_refresh, then {"ev":"rooms", state, status, best, rooms} when it is in
+ *   join KEY NAME [PASSWORD]            net_room_join with the listed room whose key starts with KEY
+ *   play NAME                           net_room_join with the best room, as "Play now" does
+ *   hostpublic NAME PLACES ROOM         net_host_public: {"ev":"hosted", text}
  *   echo TEXT | quit
  * Out: {"ev":"event", type, player, request, accepted, pos, name, text} for each net_poll_events event,
  * {"ev":"chat", channel, from, from_name, to_name, text} for each new chat line, {"ev":"ret", cmd, r} after each
@@ -25,9 +29,12 @@
  */
 #ifdef _WIN32
 #include <windows.h>
+#include <process.h>
 #else
 #include <pthread.h>
+#include <fcntl.h>
 #include <sched.h>
+#include <spawn.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -108,6 +115,12 @@ void plat_file_mkdir_p(const char *path) {
     CreateDirectoryA(p, NULL);
 }
 static int replace_file(const char *from, const char *to) { return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING); }
+int plat_exe_path(char *out, size_t cap) { return GetModuleFileNameA(NULL, out, (DWORD)cap) > 0; }
+int plat_file_exists(const char *path) { return !(GetFileAttributesA(path) & FILE_ATTRIBUTE_DIRECTORY); }
+int plat_spawn(const char *const *argv, const char *cwd) {   /* no argument of the test holds a space */
+    (void)cwd;
+    return _spawnv(_P_NOWAIT, argv[0], argv) != -1;
+}
 #else
 void plat_mutex_lock(PlatMutex *m) {
     while (__atomic_exchange_n((uintptr_t *)&m->p, (uintptr_t)1, __ATOMIC_ACQUIRE)) sched_yield();
@@ -152,6 +165,25 @@ void plat_file_mkdir_p(const char *path) {
     mkdir(p, 0700);
 }
 static int replace_file(const char *from, const char *to) { return rename(from, to) == 0; }
+int plat_exe_path(char *out, size_t cap) {
+    ssize_t n = readlink("/proc/self/exe", out, cap - 1);
+    out[n > 0 ? n : 0] = 0;
+    return n > 0;
+}
+int plat_file_exists(const char *path) { return access(path, F_OK) == 0; }
+extern char **environ;
+int plat_spawn(const char *const *argv, const char *cwd) {
+    (void)cwd;
+    posix_spawn_file_actions_t fa;   /* the server's own output would mix with the JSON lines */
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+    pid_t pid;
+    int e = posix_spawn(&pid, argv[0], &fa, NULL, (char *const *)argv, environ);
+    posix_spawn_file_actions_destroy(&fa);
+    return e == 0;
+}
 #endif
 
 int plat_file_write_atomic(const char *path, const void *data, size_t n) {
@@ -240,6 +272,43 @@ static void ret(const char *cmd, int r) {
     printf(",\"r\":%d}\n", r);
 }
 
+/* ---- public games */
+
+static NetRoom g_room[NET_MAX_ROOMS];
+static int g_nroom;
+
+static void rooms(void) {
+    const char *why = "";
+    uint32_t age;
+    NetRoomsState st;
+    net_rooms_refresh();
+    do {
+        plat_sleep_ms(10);
+        st = net_rooms(g_room, NET_MAX_ROOMS, &g_nroom, &why, &age);
+    } while (st == NET_ROOMS_LOADING || (st == NET_ROOMS_READY && !age));   /* age is 0 while a fetch runs */
+    printf("{\"ev\":\"rooms\",\"state\":%d,\"best\":%d,\"status\":", (int)st, net_rooms_best(g_room, g_nroom));
+    js(why);
+    printf(",\"rooms\":[");
+    for (int i = 0; i < g_nroom; i++) {
+        printf("%s{\"name\":", i ? "," : "");
+        js(g_room[i].name);
+        printf(",\"key\":\"");
+        for (int k = 0; k < 32; k++) printf("%02x", g_room[i].key[k]);
+        printf("\",\"players\":%d,\"max\":%d,\"locked\":%d,\"fits\":%d}", g_room[i].players, g_room[i].max_players,
+               g_room[i].locked, g_room[i].fits);
+    }
+    printf("]}\n");
+}
+
+static int room_of(const char *start) {
+    for (int i = 0; i < g_nroom; i++) {
+        char hex[65];
+        for (int k = 0; k < 32; k++) snprintf(hex + 2 * k, 3, "%02x", g_room[i].key[k]);
+        if (!strncmp(hex, start, strlen(start))) return i;
+    }
+    return -1;
+}
+
 static const char *rest_of(char *line, int words) {
     char *s = line;
     for (int i = 0; i < words && *s; i++) {
@@ -265,6 +334,18 @@ static int run(char *line) {
         snprintf(c.name, sizeof c.name, "%s", b);
         snprintf(c.token, sizeof c.token, "%s", rest_of(line, 3));
         ret(cmd, net_connect(&c));
+    } else if (!strcmp(cmd, "rooms")) {
+        rooms();
+    } else if (!strcmp(cmd, "join")) {
+        int i = room_of(a);
+        ret(cmd, i >= 0 && net_room_join(&g_room[i], b, rest_of(line, 3)));
+    } else if (!strcmp(cmd, "play")) {
+        int i = net_rooms_best(g_room, g_nroom);
+        ret(cmd, i >= 0 && net_room_join(&g_room[i], a, ""));
+    } else if (!strcmp(cmd, "hostpublic")) {
+        printf("{\"ev\":\"hosted\",\"text\":");
+        js(net_host_public(a, rest_of(line, 3), atoi(b)));
+        printf("}\n");
     } else if (!strcmp(cmd, "disconnect")) {
         net_disconnect();
     } else if (!strcmp(cmd, "say")) {

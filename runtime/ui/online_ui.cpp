@@ -703,8 +703,8 @@ void online_pump(uint64_t frame) {
     static bool auto_done;
     if (!auto_done && net_state() == NET_OFFLINE) {
         auto_done = true;
-        const char *ac = cfg_get("TOTK_NET_AUTOCONNECT");
-        if (fake_net() || (ac && !strcmp(ac, "1"))) connect_now();
+        const char *ac = cfg_get("TOTK_NET_AUTOCONNECT"), *ad = cfg_get("TOTK_NET_ADDRESS");
+        if (fake_net() || (ac && !strcmp(ac, "1") && ad && *ad)) connect_now();
     }
     net_tick();
     on_events();

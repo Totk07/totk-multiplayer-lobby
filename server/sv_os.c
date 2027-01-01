@@ -264,6 +264,87 @@ void sv_lines_start(void) {
 }
 #endif
 
+/* One name lookup at a time, under the same lock as the lines. */
+enum { RES_IDLE, RES_RUNNING, RES_DONE, RES_FAILED };
+static int g_res;
+static char g_res_host[256], g_res_ip[64];
+
+static void resolve_run(void) {
+    char host[256], ip[64] = "";
+    lock();
+    snprintf(host, sizeof host, "%s", g_res_host);
+    unlock();
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    int ok = getaddrinfo(host, NULL, &hints, &res) == 0 && res;
+    /* IPv4 first: a machine with a half-working IPv6 route is common, a lobby without IPv4 is not. */
+    const struct addrinfo *pick = res;
+    for (const struct addrinfo *a = res; ok && a; a = a->ai_next)
+        if (a->ai_family == AF_INET) {
+            pick = a;
+            break;
+        }
+    ok = ok && getnameinfo(pick->ai_addr, (socklen_t)pick->ai_addrlen, ip, sizeof ip, NULL, 0, NI_NUMERICHOST) == 0;
+    if (res) freeaddrinfo(res);
+    lock();
+    snprintf(g_res_ip, sizeof g_res_ip, "%s", ip);
+    g_res = ok ? RES_DONE : RES_FAILED;
+    unlock();
+}
+
+#ifdef _WIN32
+static DWORD WINAPI resolve_thread(LPVOID arg) {
+    (void)arg;
+    resolve_run();
+    return 0;
+}
+static int resolve_spawn(void) {
+    HANDLE t = CreateThread(NULL, 0, resolve_thread, NULL, 0, NULL);
+    if (!t) return -1;
+    CloseHandle(t);
+    return 0;
+}
+#else
+static void *resolve_thread(void *arg) {
+    (void)arg;
+    resolve_run();
+    return NULL;
+}
+static int resolve_spawn(void) {
+    pthread_t t;
+    if (pthread_create(&t, NULL, resolve_thread, NULL)) return -1;
+    pthread_detach(t);
+    return 0;
+}
+#endif
+
+int sv_resolve_start(const char *host) {
+    lock();
+    int busy = g_res == RES_RUNNING;
+    if (!busy) {
+        snprintf(g_res_host, sizeof g_res_host, "%s", host);
+        g_res = RES_RUNNING;
+    }
+    unlock();
+    if (busy) return -1;
+    if (resolve_spawn()) {
+        lock();
+        g_res = RES_FAILED;
+        unlock();
+    }
+    return 0;
+}
+
+int sv_resolve_get(char *ip, size_t n) {
+    lock();
+    int r = g_res == RES_DONE ? 1 : g_res == RES_RUNNING ? 0 : -1;
+    if (r == 1) snprintf(ip, n, "%s", g_res_ip);
+    unlock();
+    return r;
+}
+
 int sv_lines_get(char *buf, size_t n) {
     int r = 0;
     lock();

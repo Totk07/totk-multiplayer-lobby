@@ -279,6 +279,11 @@
 # after that your game's online key (in the profile folder, online/identity.key) lets you back in.
 # net_password = secret
 # net_autoconnect = 0
+# Public games (docs/lobby.md): the lobby whose list the Online tab shows, as host:port. Unset: the one built into the
+# game. The name and the most players (2 to 32) of the room "Host a public game" opens.
+# net_lobby = play.example.org:27140
+# net_room_name = My room
+# net_room_size = 8
 # Keys, by name (a to z, 0 to 9, f2 to f12, enter, space, grave, slash, lbracket, rbracket, ...) or none. The wheel key is
 # held: aim with the mouse, the stick or the number keys, let go to choose. The Online tab rebinds them with a click.
 # net_key_chat = enter

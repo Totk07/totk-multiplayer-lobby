@@ -1,8 +1,8 @@
-r"""Builds the multiplayer server and the test bot.
+r"""Builds the multiplayer server, the public lobby and the test bot.
 
     python tools/build_server.py [--out build/server] [--debug] [--werror]
 
-Writes totk-server and net_bot (with .exe on Windows) into the output folder. Uses $CC when set, otherwise MSYS2
+Writes totk-server, totk-lobby and net_bot (with .exe on Windows) into the output folder. Uses $CC when set, otherwise MSYS2
 UCRT64 Clang on Windows (C:\msys64\ucrt64\bin) and cc on other systems. Standard library only. docs/server.md
 describes building by hand.
 """
@@ -37,8 +37,8 @@ def env():
     return e
 
 
-def build(out_dir, debug=False, werror=False):
-    """Compiles both programs into out_dir and returns (server, bot) paths. werror turns our warnings into errors:
+def build(out_dir, debug=False, werror=False, lobby=False):
+    """Compiles the programs into out_dir and returns (server, bot) paths, with lobby (server, bot, lobby). werror turns our warnings into errors:
     the tests ask for it, while a plain build only shows them, since a host's compiler may warn where ours does not."""
     out_dir = Path(out_dir)
     obj_dir = out_dir / 'obj'
@@ -50,9 +50,11 @@ def build(out_dir, debug=False, werror=False):
     libs = ['-lws2_32', '-lbcrypt'] if WIN else ['-pthread', '-lm']
     shared = sorted(PROTO.glob('*.c')) + sorted(MONO.glob('*.c')) + [SERVER / 'sv_os.c']
     programs = {
-        'totk-server': [SERVER / n for n in ('sv_main.c', 'sv_room.c', 'sv_store.c', 'sv_actors.c', 'sv_owner.c')],
+        'totk-server': [SERVER / n for n in ('sv_main.c', 'sv_room.c', 'sv_store.c', 'sv_actors.c', 'sv_owner.c', 'sv_lobby.c')],
         'net_bot': [ROOT / 'tools' / 'net_bot.c'],
     }
+    if lobby:
+        programs['totk-lobby'] = [ROOT / 'lobby' / 'lb_main.c']
     objs = {}
     for src in shared + [s for v in programs.values() for s in v]:
         obj = obj_dir / f'{src.parent.name}-{src.stem}.o'
@@ -82,7 +84,7 @@ def main():
     ap.add_argument('--debug', action='store_true', help='undefined-behaviour checks that trap, and symbols')
     ap.add_argument('--werror', action='store_true', help='fail on any warning in our code')
     a = ap.parse_args()
-    for p in build(a.out, a.debug, a.werror):
+    for p in build(a.out, a.debug, a.werror, lobby=True):
         print(p)
 
 

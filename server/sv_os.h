@@ -32,6 +32,10 @@ sv_sock sv_listen(const char *bind_addr, uint16_t port, char *err, size_t errlen
 sv_sock sv_accept(sv_sock l, char *addr, size_t addrlen);
 /* Starts a non-blocking connect; the socket becomes writable once connected. */
 sv_sock sv_connect(const char *host, uint16_t port);
+/* Looks a name up on a thread, for a caller that must not wait: start returns 0, or -1 while an earlier lookup still
+ * runs; get returns 1 with the numeric address, 0 while it runs, -1 when the name has none. One lookup at a time. */
+int sv_resolve_start(const char *host);
+int sv_resolve_get(char *ip, size_t n);
 /* recv: bytes read (> 0), 0 when the peer closed, -1 when nothing is waiting, -2 on an error. */
 int sv_recv(sv_sock s, void *buf, size_t n);
 /* send: bytes written (>= 0, 0 when the socket buffer is full), -2 on an error. */
