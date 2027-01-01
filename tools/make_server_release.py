@@ -68,8 +68,10 @@ To let anyone join without an address, a code or an open port, set `public = tru
 the room then shows under "Public games" in everyone's Online tab ("The public list" below).
 
 Otherwise players enter `your-address:27120` in the Online tab of the game's settings menu (F1), or in the setup's "Server
-address" box. Source code and releases: https://github.com/daurosk/totk-recomp-multiplayer. Questions: the Discord
-at https://discord.gg/GwtRKAqng5.
+address" box. Source code and releases: https://github.com/Totk07/totk-multiplayer-lobby, a modified version
+of https://github.com/daurosk/totk-recomp-multiplayer.
+
+`totk-lobby` in this folder is the public lobby, for who wants to run the list of rooms: see `LOBBY.md`.
 
 The rest of this file is the server's manual. Its "Build" section is for building from source and is not needed
 here.

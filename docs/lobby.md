@@ -37,7 +37,9 @@ set `host` in the settings.
 
 ## Running a lobby
 
-It needs a machine with a public address, one open TCP port (27140) and no game files. It keeps nothing on disk.
+It needs a machine with a public address, one open TCP port (27140) and no game files. It keeps nothing on disk. The
+server download holds the program (`totk-lobby`, on Windows `totk-lobby.exe`): start it, and it listens. From the
+source:
 
 ```bash
 python3 tools/build_server.py
